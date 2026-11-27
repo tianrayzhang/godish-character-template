@@ -1,0 +1,200 @@
+// Screen-space staging. Each text layer reads the user's cue at render time.
+function measuredAt(f) {
+    var spans=GD_STAGING.coverage;
+    for(var i=0;i<spans.length;i++)if(spans[i][0]<=f&&f<spans[i][1])return true;
+    return false;
+}
+function measuredWords(type) {
+    for(var i=0;i<GD_STAGING.layout.length;i++){
+        var q=GD_STAGING.layout[i], mode=q[1], boxes=q[6], times=[], positions=[], sizes=[];
+        var plate=mode==="plate"||mode==="exit";
+        var l=textLayer(type,"Set type "+(q[0]+1),"光",96,mode==="accent"?cyan:(mode==="ink"?black:white));
+        windowOf(l,q[4],q[5]);
+        var code="var s=comp('GD / Words').layer('"+cueName(q[0])+"').text.sourceText.toString();";
+        code+="var b=effect('Type bounds')(1),v=b[1]>1.55*b[0],w=s.replace(/^\\s+|\\s+$/g,'').split(/\\s+/);";
+        if(q[3]>1){
+            code+="if(w.length>="+q[3]+"){s=w["+q[2]+"]||'';}else{s=s.substring(Math.floor(s.length*"+q[2]+"/"+q[3]+"),Math.floor(s.length*"+(q[2]+1)+"/"+q[3]+"));}";
+        }else if(mode==="accent"){
+            code+="s=w[0].substring(0,Math.max(1,Math.round(b[0]/b[1]*1.6)));v=false;";
+        }else if(plate||mode==="white"){
+            code+="s=w[0];";
+            if(q[0]===67||q[0]===20)code+="if(w.length>1&&b[0]<245)s=w[1];";
+        }
+        var prop=l.property("ADBE Text Properties").property("ADBE Text Document");
+        var displayCode=code+"v?s.replace(/\\s/g,'').split('').join('\\r'):s";
+        for(var j=0;j<boxes.length;j++){
+            var b=boxes[j];times.push(b[0]/FPS);positions.push([(b[1]+b[3])/2,(b[2]+b[4])/2]);
+            sizes.push([Math.max(1,b[3]-b[1]),Math.max(1,b[4]-b[2])]);
+        }
+        hold(trans(l,"Position"),times,positions);
+        var size=l.property("ADBE Effect Parade").addProperty("ADBE Point Control");size.name="Type bounds";hold(size.property(1),times,sizes);prop.expression=displayCode;
+        trans(l,"Anchor Point").expression="var r=sourceRectAtTime(time,false);[r.left+r.width/2,r.top+r.height/2]";
+        var inset=plate?".82":"1";
+        trans(l,"Scale").expression="var r=sourceRectAtTime(time,false),b=effect('Type bounds')(1);var k=100*"+inset+"*Math.min(b[0]/Math.max(r.width,1),b[1]/Math.max(r.height,1));[k,k]";
+        if(plate){
+            var backing=rectangle(type,"Type backing",0,0,100,100,black,q[4],q[5]);
+            hold(trans(backing,"Position"),times,positions);hold(trans(backing,"Scale"),times,sizes);
+            trans(backing,"Opacity").expression="comp('GD / Words').layer('"+cueName(q[0])+"').text.sourceText.toString().length?100:0";
+            backing.moveAfter(l);
+            if(mode==="exit"){
+                var blurTimes=[5128/FPS,5129/FPS,5130/FPS,5131/FPS],amount=[1,4,9,14];
+                hold(l.property("ADBE Effect Parade").addProperty("ADBE Gaussian Blur 2").property(1),blurTimes,amount);
+                hold(backing.property("ADBE Effect Parade").addProperty("ADBE Gaussian Blur 2").property(1),blurTimes,amount);
+            }
+        }
+    }
+}
+function exposure(scene) {
+    var levels=GD_STAGING.exit;
+    for(var key in levels)if(levels.hasOwnProperty(key)){
+        var f=Number(key),cp=comp(scene.parentFolder,"Exit "+f);
+        rectangle(cp,"Field",960,540,W,H,[.678,.671,.659],f,f+1);
+        var rows=levels[key];
+        for(var i=0;i<rows.length;i++){
+            var row=rows[i],layer=cp.layers.addShape();val(layer,"Position",[0,0]);layer.name="Exposure "+row[0];
+            var g=layer.property("ADBE Root Vectors Group").addProperty("ADBE Vector Group").property("ADBE Vectors Group");
+            for(var j=0;j<row[1].length;j++)if(row[1][j].length>=3){
+                g.addProperty("ADBE Vector Shape - Group").property("ADBE Vector Shape").setValue(path(row[1][j]));
+            }
+            var fill=g.addProperty("ADBE Vector Graphic - Fill"),v=Math.max(0,(row[0]-1)/255);
+            fill.property("ADBE Vector Fill Rule").setValue(2);
+            fill.property("ADBE Vector Fill Color").setValue([Math.min(1,v*1.006),v,v*.982,1]);
+        }
+        if(f===5132){
+            var tip=cp.layers.addShape();tip.name="Shutter tip";val(tip,"Position",[0,0]);
+            group(tip,"ADBE Vector Shape - Group",path([[1769,-35],[1789,0],[1822,54],[1851,66],[1887,78],[1900,72],[1898,32],[1901,32],[1922,63],[1950,82],[1950,-35]]),black);
+        }
+        var shot=windowOf(scene.layers.add(cp),f,f+1);
+        shot.property("ADBE Effect Parade").addProperty("ADBE Gaussian Blur 2").property(1).setValue(f===5132?1.1:5);
+    }
+}
+function tvGrain(c,name,a,b,x,y,opacity){
+    var l=windowOf(c.layers.addSolid([.5,.5,.5],name,W,H,1,DUR),a,b);
+    var fx=l.property("ADBE Effect Parade").addProperty("ADBE Fractal Noise");
+    fx.property("ADBE Fractal Noise-0004").setValue(230);
+    fx.property("ADBE Fractal Noise-0009").setValue(false);
+    fx.property("ADBE Fractal Noise-0011").setValue(x);fx.property("ADBE Fractal Noise-0012").setValue(y);
+    fx.property("ADBE Fractal Noise-0015").setValue(1);
+    fx.property("ADBE Fractal Noise-0023").expression="Math.floor(timeToFrames(time))*13";
+    l.blendingMode=BlendingMode.SOFT_LIGHT;val(l,"Opacity",opacity);return l;
+}
+function backTitles(base,words){
+    var intervals=GD_STAGING.backWind;
+    for(var i=0;i<intervals.length;i++){
+        var q=intervals[i],box=q[2],l=textLayer(base,"Wind behind pose","風",240,cyan);
+        l.property("ADBE Text Properties").property("ADBE Text Document").expression="comp('GD / Words').layer('Wind word').text.sourceText.toString()";
+        fitText(l,box[2],box[3]);val(l,"Position",[box[0]+box[2]/2,box[1]+box[3]/2]);windowOf(l,q[0],q[1]);
+        l.moveAfter(base.layer("Refrain"));
+    }
+}
+function entryLenses(scene,base,pose){
+    var data=GD_STAGING.recover;
+    for(var key in data)if(data.hasOwnProperty(key)){
+        var f=Number(key),cells=data[key];
+        for(var j=0;j<cells.length;j++){
+            var cell=cells[j],roi=cell[0],sx=cell[1],dx=cell[2],dy=cell[3];
+            var l=windowOf(scene.layers.add(base),f,f+1);l.name="Recovery panel "+f;
+            val(l,"Anchor Point",[0,0]);val(l,"Position",[dx,dy]);val(l,"Scale",[100*sx,100]);
+            var x1=(roi[0]-dx)/sx,x2=(roi[2]-dx)/sx;
+            mask(l,Math.min(x1,x2),roi[1]-dy,Math.max(x1,x2),roi[3]-dy);
+        }
+    }
+    data=GD_STAGING.negative;
+    for(key in data)if(data.hasOwnProperty(key)){
+        var f=Number(key),cam=data[key][0],clips=data[key][1],cp=comp(scene.parentFolder,"Negative lens "+f);
+        rectangle(cp,"Unexposed field",960,540,W,H,[.035,.035,.035],f,f+1);
+        var a=windowOf(cp.layers.add(pose),f,f+1);a.collapseTransformation=true;
+        val(a,"Anchor Point",[512,0]);val(a,"Position",[cam[0],cam[1]]);val(a,"Scale",[cam[2],cam[2]]);val(a,"Rotate Z",cam[3]);
+        ink(a,[.82,.82,.82],[.025,.025,.025]);
+        var p=windowOf(scene.layers.add(cp),f,f+1);p.name="Negative portrait "+f;
+        for(j=0;j<clips.length;j++){var r=clips[j];mask(p,r[0],r[1],r[2],r[3]);}
+        p.property("ADBE Effect Parade").addProperty("ADBE Gaussian Blur 2").property(1).setValue(f===1533?18:4);
+        p.property("ADBE Effect Parade").addProperty("ADBE Motion Blur").property(2).setValue(f===1533?38:10);
+    }
+}
+function scannedCaptions(scene,type,base){
+    var cuts=[[0,172,-12],[172,264,20],[264,386,0],[386,510,-22],[510,646,-45],[646,795,-70],[795,925,-34],[925,1080,10]];
+    for(var pass=0;pass<2;pass++){
+        var first=pass?4065:1227,end=first+14,id=pass?61:13;
+        var cp=comp(type.parentFolder,"Line scan "+first);
+        rectangle(cp,"Ink plate",370,558,470,657,black,first,end);
+        for(var j=0;j<3;j++){
+            var l=textLayer(cp,"Type column "+j,"光",96,white),td=l.property("ADBE Text Properties").property("ADBE Text Document");
+            td.expression="var s=comp('GD / Words').layer('"+cueName(id)+"').text.sourceText.toString().replace(/\\s/g,'');s.substring(Math.floor(s.length*"+j+"/3),Math.floor(s.length*"+(j+1)+"/3)).split('').join('\\r')";
+            val(l,"Position",[526-158*j,552]);fitText(l,100,571);
+        }
+        cp.layer("Ink plate").property("ADBE Transform Group").property("ADBE Opacity").expression="comp('GD / Words').layer('"+cueName(id)+"').text.sourceText.toString().length?100:0";
+        for(j=0;j<cuts.length;j++){
+            var cut=cuts[j],s=windowOf(type.layers.add(cp),first,end);
+            val(s,"Anchor Point",[0,0]);val(s,"Position",[cut[2],0]);mask(s,0,cut[0],W,cut[1]);
+            var axis=1755+cut[2],fold=addFold(scene,base,[axis,cut[0],1920,cut[1]],axis,first,end);
+            fold.name="Right-side line reflection";
+        }
+        var snow=tvGrain(scene,"Top scan field",first,end,9,2,90);mask(snow,0,0,1920,172);
+    }
+}
+function detail(file,registration){
+    var body=named("Main PNG"),source=body.layer("Character PNG");
+    var art=importPng(file,body.parentFolder),old=body.layer("Close-up detail");
+    var l;
+    try{
+        var size=registration||[0,0,100*source.source.width/art.width,0];
+        if(!registration && Math.abs(art.width/art.height-source.source.width/source.source.height)>.003)
+            throw Error("Use the same canvas proportions as the main PNG or enter crop registration.");
+        l=body.layers.add(art);l.name="Close-up detail";l.comment=signature;l.parent=source;
+        val(l,"Anchor Point",[0,0]);val(l,"Position",[size[0],size[1]]);val(l,"Scale",[size[2],size[2]]);val(l,"Rotate Z",size[3]);
+        var limits=[0,607,632,1529,1544,1948,2045,4418,4432,4830,4933],times=[],values=[];
+        for(var j=0;j<limits.length;j++){times.push(limits[j]/FPS);values.push(j%2?100:0);}
+        hold(trans(l,"Opacity"),times,values);
+        if(old){var prev=old.source;old.remove();if(prev instanceof FootageItem && prev.comment===signature&&!prev.usedIn.length)prev.remove();}
+    }catch(e){if(l)l.remove();if(!art.usedIn.length)art.remove();throw e;}
+}
+function entryFields(){
+    var scene=named("Picture"),base=named("Camera"),data=GD_STAGING.entryExposure;
+    if(scene.layer("Optical field 1533"))return;
+    for(var key in data.tones)if(data.tones.hasOwnProperty(key)){
+        var f=Number(key),cp=comp(scene.parentFolder,"Line exposure "+f),tones=data.tones[key];
+        for(var j=0;j<tones.length;j++){
+            var b=data.regions[j],t=tones[j],g=t[1]/255;
+            rectangle(cp,"Field value",(b[0]+b[2])/2,(b[1]+b[3])/2,b[2]-b[0],b[3]-b[1],[g,g,g],f,f+1);
+            // Magnify a different piece of the live shot for each exposed pane.
+            var l=windowOf(cp.layers.add(base),f,f+1),cx=(b[0]+b[2])/2,cy=(b[1]+b[3])/2;
+            var ax=320+((j*319+f*13)%1150),ay=140+((j*157+f*7)%680),s=1.8+(j%3)*.55;
+            val(l,"Anchor Point",[ax,ay]);val(l,"Position",[cx,cy]);val(l,"Scale",[100*s,100*s]);
+            mask(l,ax+(b[0]-cx)/s,ay+(b[1]-cy)/s,ax+(b[2]-cx)/s,ay+(b[3]-cy)/s);
+            var lo=t[0]/255,hi=t[2]/255;ink(l,[hi,hi,hi],[lo,lo,lo]);val(l,"Opacity",62);
+            l.property("ADBE Effect Parade").addProperty("ADBE Gaussian Blur 2").property(1).setValue(7);
+        }
+        var grain=tvGrain(cp,"Horizontal grain",f,f+1,12,2.1,88);mask(grain,0,172,W,650);
+        var field=windowOf(scene.layers.add(cp),f,f+1);field.name="Optical field "+f;
+        var negative=scene.layer("Negative portrait "+f);
+        if(negative){
+            field.moveAfter(negative);
+            if(f===1533){negative.blendingMode=BlendingMode.MULTIPLY;val(negative,"Opacity",42);}
+        }
+    }
+}
+function sideShadow(){
+    var scene=named("Picture"),pose=named("Live pose");
+    // The recovery returns to the selected character's normal exposure and eye colour.
+    var starts=[1529,4418],ends=[1536,4424];
+    for(var i=0;i<starts.length;i++){
+        var flash=scene.layer("Flash field "+starts[i]);if(flash)flash.outPoint=ends[i]/FPS;
+    }
+    if(pose.layer("Side caption shadow"))return;
+    var shadow=pose.layers.addShape();shadow.name="Side caption shadow";shadow.moveToEnd();
+    var screen=[[219,65],[295,70],[310,77],[346,141],[390,198],[429,234],[431,246],[416,237],[388,249],[369,271],[343,265],[323,266],[320,282],[309,256],[276,239],[244,196]];
+    var photo=[],tangents=[],outs=[];
+    // Invert the side-shot camera to attach the silhouette under the moving arm.
+    var theta=-3.984*Math.PI/180,cs=Math.cos(theta),sn=Math.sin(theta);
+    for(i=0;i<screen.length;i++){
+        var dx=(3*screen[i][0]-354.44)/2.28816,dy=(3*screen[i][1]+907.04)/2.28816;
+        photo.push([512+cs*dx-sn*dy,sn*dx+cs*dy]);
+    }
+    for(i=0;i<photo.length;i++){
+        var last=photo[(i+photo.length-1)%photo.length],next=photo[(i+1)%photo.length],h=(i===6||i===12)?.02:.12;
+        var x=h*(next[0]-last[0]),y=h*(next[1]-last[1]);tangents.push([-x,-y]);outs.push([x,y]);
+    }
+    val(shadow,"Position",[0,0]);group(shadow,"ADBE Vector Shape - Group",path(photo,tangents,outs),[.025,.025,.025]);
+    hold(trans(shadow,"Opacity"),[0,1241/FPS,1444/FPS,4079/FPS,4284/FPS],[0,100,0,100,0]);
+}
