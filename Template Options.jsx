@@ -1,5 +1,6 @@
 #target aftereffects
 #include "src/motion.jsxinc"
+#include "src/png-bounds.jsxinc"
 #include "src/rig.jsxinc"
 (function(){
     if(!app.project || !GD.find("Master")){alert("Open a built character template first.");return;}

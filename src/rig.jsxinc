@@ -88,6 +88,24 @@ var GD = (function () {
     }
     // Scan alpha once on import. Expressions sample the PNG in source coordinates,
     // so generous transparent margins do not shift the camera or change proportions.
+    function pngRegistration(probe,footage) {
+        var f=footage.file;
+        // Use AE's modern JavaScript engine for the tight scanline loop. Feeding escaped
+        // bytes to a temporary local expression avoids disk writes and OS-specific helpers.
+        if(app.project.expressionEngine!=="javascript-1.0" || f.length>8*1024*1024)return null;
+        f.encoding="BINARY";if(!f.open("r"))return null;
+        var data;try{data=escape(f.read());}finally{f.close();}
+        var text=probe.layers.addText(""),doc=text.property("ADBE Text Properties").property("ADBE Text Document");
+        try {
+            var code='var raw=unescape("'+data+'");var f={open:function(){return true;},close:function(){},read:function(){return raw;}};';
+            doc.expression=code+'var decode=('+GD_pngBounds.toString()+');var b=decode(f);[b[0],b[1],b[2],b[3],b[4][0],b[4][1]].join(",");';
+            var result=doc.valueAtTime(0,false).text.split(",");
+            if(doc.expressionError || result.length!==6)return null;
+            for(var i=0;i<result.length;i++){result[i]=Number(result[i]);if(!isFinite(result[i]))return null;}
+            return [result[0],result[1],result[2],result[3],[result[4],result[5]]];
+        }catch(error){return null;}
+        finally{text.remove();}
+    }
     function sampleBounds(layer,footage) {
         var fx=layer.property("ADBE Effect Parade").addProperty("ADBE Point Control");
         var pt=fx.property(1),w=footage.width,h=footage.height, bounds=[];
@@ -103,13 +121,14 @@ var GD = (function () {
                      "if(L.sampleImage([x,y],[dx/2,dy/2],false,0)[3]>.035)";
             bounds=evalPoint("var a=w,b=h;"+scan+"{a=Math.min(a,x-dx/2);b=Math.min(b,y-dy/2);}[a,b]");
             var end=evalPoint("var a=0,b=0;"+scan+"{a=Math.max(a,x+dx/2);b=Math.max(b,y+dy/2);}[a,b]");
-            if(end[0]<=bounds[0]||end[1]<=bounds[1])throw Error("No visible character in PNG.");
+            if(end[0]<=bounds[0]||end[1]<=bounds[1])return GD_pngBounds(footage.file);
             var hand=evalPoint("var best=1e12,p=[w*.24,h*.30];for(var y="+(bounds[1]+(end[1]-bounds[1])*.20)+";y<"+(bounds[1]+(end[1]-bounds[1])*.47)+";y+=dy/2)for(var x=dx/2;x<w;x+=dx/2){if(L.sampleImage([x,y],[dx/4,dy/4],false,0)[3]>.4){var q=x+Math.abs(y-"+(bounds[1]+(end[1]-bounds[1])*.30)+")*.38;if(q<best){best=q;p=[x,y];}break;}}p");
             return [bounds[0],bounds[1],end[0],end[1],hand];
         }finally{fx.remove();}
     }
     function placeFile(c, footage, registration) {
         var l=c.layers.add(footage);l.name="Character PNG";l.comment=signature;
+        l.startTime=0;l.inPoint=0;l.outPoint=DUR;
         try {
             if(registration) {
                 if(registration.source.width!==footage.width || registration.source.height!==footage.height)
@@ -117,7 +136,12 @@ var GD = (function () {
                 var names=["Anchor Point","Position","Scale"];
                 for(var i=0;i<names.length;i++)val(l,names[i],trans(registration,names[i]).value);
             } else {
-                var r=sampleBounds(l,footage),k=Math.min(1008/(r[2]-r[0]),1529/(r[3]-r[1]));
+                // Evaluate alpha in an unreferenced comp at frame zero. An existing timeline can have
+                // a different current time, cached expressions or collapsed nested sources.
+                var probe=app.project.items.addComp("PNG registration",footage.width,footage.height,1,1,FPS),r;
+                try {var sample=probe.layers.add(footage);sample.startTime=0;probe.time=0;r=pngRegistration(probe,footage)||sampleBounds(sample,footage);}
+                finally {probe.remove();}
+                var k=Math.min(1008/(r[2]-r[0]),1529/(r[3]-r[1]));
                 var x=Math.min(1024-k*r[2],Math.max(-k*r[0],539-k*(r[0]+r[2])/2)),y=1533-k*r[3];
                 val(l,"Anchor Point",[0,0]);val(l,"Position",[x,y]);val(l,"Scale",[k*100,k*100]);
                 var smoke=named("Smoke");
