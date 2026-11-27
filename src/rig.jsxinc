@@ -1,0 +1,367 @@
+// AE scripting uses ExtendScript (ECMAScript 3).
+var GD = (function () {
+    var W = 1920, H = 1080, FPS = 30000 / 1001, DUR = GD_MOTION.frames / FPS;
+    var white = [1, 1, 1], black = [0.02, 0.02, 0.025], cyan = [70/255, 221/255, 219/255];
+    var ns = "GD / ", signature = "godish.character.template.1";
+    function trans(layer, key) { return layer.property("ADBE Transform Group").property("ADBE " + key); }
+    function val(layer, key, value) { trans(layer, key).setValue(value); }
+    function windowOf(layer, a, b) { layer.inPoint = a / FPS; layer.outPoint = b / FPS; return layer; }
+    function named(name) {
+        var found = null;
+        for (var i = 1; i <= app.project.numItems; i++) {
+            var item = app.project.item(i);
+            if (item instanceof CompItem && item.name === ns + name) {
+                if (found) throw Error("Duplicate template composition: " + name);
+                found = item;
+            }
+        }
+        return found;
+    }
+    function comp(folder, name, w, h) {
+        var c = app.project.items.addComp(ns + name, w || W, h || H, 1, DUR, FPS);
+        c.parentFolder = folder; return c;
+    }
+    function group(layer, type, value, color) {
+        var g = layer.property("ADBE Root Vectors Group").addProperty("ADBE Vector Group");
+        var vectors = g.property("ADBE Vectors Group");
+        var p = vectors.addProperty(type);
+        if (type === "ADBE Vector Shape - Rect") p.property("ADBE Vector Rect Size").setValue(value);
+        else p.property("ADBE Vector Shape").setValue(value);
+        vectors.addProperty("ADBE Vector Graphic - Fill").property("ADBE Vector Fill Color").setValue(color);
+    }
+    function rectangle(c, n, x, y, w, h, color, a, b) {
+        var l = c.layers.addShape(); l.name = n;
+        group(l, "ADBE Vector Shape - Rect", [w,h], color);
+        val(l, "Position", [x,y]); return windowOf(l,a,b);
+    }
+    function path(points, ins, outs) {
+        var s = new Shape(); s.vertices = points; s.closed = true;
+        if (ins) {s.inTangents = ins; s.outTangents = outs;}
+        return s;
+    }
+    function textLayer(c, label, value, size, color) {
+        var l = c.layers.addText(value), p = l.property("ADBE Text Properties").property("ADBE Text Document");
+        var d = p.value; d.resetCharStyle(); d.fontSize = size; d.applyFill = true;
+        d.fillColor = color; d.justification = ParagraphJustification.CENTER_JUSTIFY;
+        p.setValue(d); l.name = label; return l;
+    }
+    function fitText(l, w, h) {
+        trans(l,"Anchor Point").expression = "var r=sourceRectAtTime(time,false); [r.left+r.width/2,r.top+r.height/2]";
+        trans(l,"Scale").expression = "var r=sourceRectAtTime(time,false);var k=Math.min("+w+"/Math.max(1,r.width),"+h+"/Math.max(1,r.height))*100;[k,k]";
+    }
+    function hold(p, times, values) {
+        if (times.length === 1) {p.setValue(values[0]); return;}
+        p.setValuesAtTimes(times, values);
+        for (var i=1;i<=p.numKeys;i++) p.setInterpolationTypeAtKey(i,KeyframeInterpolationType.HOLD,KeyframeInterpolationType.HOLD);
+    }
+    function camera(l, keys) {
+        var t=[],p=[],s=[],r=[];
+        for (var i=0;i<keys.length;i++) {
+            var k=keys[i]; t.push(k[0]/FPS);p.push([k[1],k[2]]);s.push([k[3],k[4]]);r.push(k[5]);
+        }
+        val(l,"Anchor Point",[512,0]);hold(trans(l,"Position"),t,p);
+        hold(trans(l,"Scale"),t,s);hold(trans(l,"Rotate Z"),t,r);
+        l.collapseTransformation=true;
+    }
+    function mask(l, x, y, X, Y) {
+        var m=l.property("ADBE Mask Parade").addProperty("ADBE Mask Atom");
+        m.property("ADBE Mask Shape").setValue(path([[x,y],[X,y],[X,Y],[x,Y]]));
+    }
+    function ink(l, low, high) {
+        var tint=l.property("ADBE Effect Parade").addProperty("ADBE Tint");
+        tint.property(1).setValue(low);tint.property(2).setValue(high);
+    }
+    function pose(folder,name) {
+        return comp(folder,name,1024,1536);
+    }
+    function addSmoke(c) {
+        var l=c.layers.addShape();l.name="Smoke origin";
+        // A new cubic ribbon. Its root stays at the hand as the curl flexes.
+        var p=[[0,0],[-34,-49],[8,-119],[-53,-167],[-116,-219],[-65,-268],
+               [-14,-279],[-34,-241],[-71,-221],[-20,-192],[28,-147],[-14,-68]];
+        var t=[[0,0],[-2,14],[0,21],[12,7],[0,20],[-16,6],[-12,1],[12,-8],[0,-10],[-14,-5],[4,-14],[-9,14]];
+        var o=[[0,-13],[0,-22],[2,-20],[-20,-9],[0,-24],[14,-6],[-3,10],[-12,7],[0,10],[13,7],[0,24],[5,22]];
+        group(l,"ADBE Vector Shape - Group",path(p,t,o),white);
+        val(l,"Position",[205,451]);val(l,"Anchor Point",[0,0]);
+        trans(l,"Rotate Z").expression="3*Math.sin(time*2.9)";
+        return l;
+    }
+    // Scan alpha once on import. Expressions sample the PNG in source coordinates,
+    // so generous transparent margins do not shift the camera or change proportions.
+    function sampleBounds(layer,footage) {
+        var fx=layer.property("ADBE Effect Parade").addProperty("ADBE Point Control");
+        var pt=fx.property(1),w=footage.width,h=footage.height, bounds=[];
+        var pre="var L=thisLayer,w="+w+",h="+h+",dx=w/32,dy=h/48;";
+        function evalPoint(code) {
+            pt.expression=pre+code;
+            var v=pt.valueAtTime(0,false);
+            if(pt.expressionError)throw Error(pt.expressionError);
+            return [v[0],v[1]];
+        }
+        try {
+            var scan="for(var y=dy/2;y<h;y+=dy)for(var x=dx/2;x<w;x+=dx)"+
+                     "if(L.sampleImage([x,y],[dx/2,dy/2],false,0)[3]>.035)";
+            bounds=evalPoint("var a=w,b=h;"+scan+"{a=Math.min(a,x-dx/2);b=Math.min(b,y-dy/2);}[a,b]");
+            var end=evalPoint("var a=0,b=0;"+scan+"{a=Math.max(a,x+dx/2);b=Math.max(b,y+dy/2);}[a,b]");
+            if(end[0]<=bounds[0]||end[1]<=bounds[1])throw Error("No visible character in PNG.");
+            var hand=evalPoint("var best=1e12,p=[w*.24,h*.30];for(var y="+(bounds[1]+(end[1]-bounds[1])*.20)+";y<"+(bounds[1]+(end[1]-bounds[1])*.47)+";y+=dy/2)for(var x=dx/2;x<w;x+=dx/2){if(L.sampleImage([x,y],[dx/4,dy/4],false,0)[3]>.4){var q=x+Math.abs(y-"+(bounds[1]+(end[1]-bounds[1])*.30)+")*.38;if(q<best){best=q;p=[x,y];}break;}}p");
+            return [bounds[0],bounds[1],end[0],end[1],hand];
+        }finally{fx.remove();}
+    }
+    function placeFile(c, footage, registration) {
+        var l=c.layers.add(footage);l.name="Character PNG";l.comment=signature;
+        try {
+            if(registration) {
+                if(registration.source.width!==footage.width || registration.source.height!==footage.height)
+                    throw Error("The closed-eye PNG must have the same canvas and alignment as the main pose.");
+                var names=["Anchor Point","Position","Scale"];
+                for(var i=0;i<names.length;i++)val(l,names[i],trans(registration,names[i]).value);
+            } else {
+                var r=sampleBounds(l,footage),k=Math.min(1008/(r[2]-r[0]),1529/(r[3]-r[1]));
+                var x=Math.min(1024-k*r[2],Math.max(-k*r[0],539-k*(r[0]+r[2])/2)),y=1533-k*r[3];
+                val(l,"Anchor Point",[0,0]);val(l,"Position",[x,y]);val(l,"Scale",[k*100,k*100]);
+                var smoke=named("Smoke");
+                if(smoke)val(smoke.layer("Smoke origin"),"Position",[x+k*r[4][0],y+k*r[4][1]]);
+            }
+            return l;
+        } catch(error){l.remove();throw error;}
+    }
+    function removeOther(layers,keep) {
+        for(var i=layers.length;i>=1;i--)if(layers[i].id!==keep.id && layers[i].comment===signature) {
+            var item=layers[i].source;layers[i].remove();
+            if(item instanceof FootageItem && item.comment===signature && item.usedIn.length===0)item.remove();
+        }
+    }
+    function importPng(file,folder) {
+        if (!/\.png$/i.test(file.name)) throw Error("Please choose a transparent PNG.");
+        var opt=new ImportOptions(file);opt.sequence=false;var it=app.project.importFile(opt);it.parentFolder=folder;
+        if(!it.hasVideo || !it.mainSource.hasAlpha){it.remove();throw Error("PNG needs an alpha channel.");}
+        it.comment=signature;return it;
+    }
+    function replace(c,ft,registration) {
+        var next;try{next=placeFile(c,ft,registration);}catch(e){if(ft.usedIn.length===0)ft.remove();throw e;}
+        removeOther(c.layers,next);
+    }
+    function fallback(blink,body) {
+        var next=blink.layers.add(body);next.name="Use main pose";next.comment=signature;next.collapseTransformation=true;
+        removeOther(blink.layers,next);
+    }
+    function swap(file,closed) {
+        var main=named("Master"),body=named("Main PNG"),blink=named("Closed PNG");
+        if(!main || main.comment!==signature || !body || !blink)throw Error("Open the template first.");
+        replace(closed?blink:body,importPng(file,main.parentFolder),closed?body.layer("Character PNG"):null);
+        if(!closed && !blink.layer("Use main pose")) fallback(blink,body);
+        main.openInViewer();return main;
+    }
+    function addMedia(main,ft) {
+        var orig=main.layer("Local audio");var l=main.layers.add(ft);
+        l.name="Local audio"; if(ft.hasVideo)l.enabled=false;
+        l.audioEnabled=true;l.moveToEnd();if(orig)orig.remove();
+    }
+    function music(file) {
+        var main=named("Master"),opt=new ImportOptions(file);opt.sequence=false;
+        var ft=app.project.importFile(opt);if(!ft.hasAudio){ft.remove();throw Error("Choose an audio file.");}
+        ft.parentFolder=main.parentFolder;addMedia(main,ft);
+    }
+    function cueName(i) {return "Cue "+("0"+(i+1)).slice(-2);}
+    function loadLyrics(raw) {
+        var lines=raw.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n").replace(/\n$/,"").split("\n");
+        if(lines.length!==GD_MOTION.cues.length)throw Error("Expected 93 lines; received "+lines.length+". Keep empty cues as empty lines.");
+        var cues=named("Words");for(var i=0;i<lines.length;i++) {
+            var prop=cues.layer(cueName(i)).property("ADBE Text Properties").property("ADBE Text Document");
+            var doc=prop.value;doc.text=lines[i];prop.setValue(doc);
+        }
+    }
+    function rig(folder,body,smoke,name) {
+        var cp=pose(folder,name),sl=cp.layers.add(smoke);sl.collapseTransformation=true;
+        var art=cp.layers.add(body);art.collapseTransformation=true;return cp;
+    }
+    function addCards(folder,type,words) {
+        var data=GD_MOTION,cards=data.cards,covered=[],i,j,k;
+        var sample=["ECHO","SLOW MOTION","DRIFT","SIGNAL","TURN","IN BETWEEN","REFLECT","FADE"];
+        for(i=0;i<data.cues.length;i++) {
+            var v=textLayer(words,cueName(i),sample[i%sample.length],80,white);
+            v.enabled=false; covered[i]=[];
+        }
+        function cueFor(f) {
+            for(var i=data.cues.length-1;i>=0;i--)if(data.cues[i][0]<=f)return i;
+            return 0;
+        }
+        function contents(l,id,vertical,part,parts) {
+            var source="var s=comp('GD / Words').layer('"+cueName(id)+"').text.sourceText.toString();";
+            if(parts>1)source+="var a=Math.floor(s.length*"+part+"/"+parts+");var b=Math.floor(s.length*"+(part+1)+"/"+parts+");s=s.substring(a,b);";
+            l.property("ADBE Text Properties").property("ADBE Text Document").expression=source+(vertical?"s.replace(/\\s/g,'').split('').join('\\r')":"s");
+        }
+        var groups={};
+        for(i=0;i<cards.length;i++) {
+            var card=cards[i],id=cueFor(card[0]),groupKey=card[1]+"/"+id;
+            if(!groups[groupKey])groups[groupKey]=[];groups[groupKey].push(i);
+        }
+        for(i=0;i<cards.length;i++){
+            var cd=cards[i],a=cd[0],b=cd[1],ks=cd[2],fr=ks[0],w=Math.max(8,fr[3]),h=Math.max(8,fr[4]),id=cueFor(a);
+            var ids=groups[b+"/"+id],part=0;while(ids[part]!==i)part++;
+            var tile=comp(folder,"Plate "+(i+1),Math.max(10,Math.round(w)),Math.max(10,Math.round(h)));
+            var backing=rectangle(tile,"Ink",tile.width/2,tile.height/2,tile.width,tile.height,black,0,data.frames);
+            var l=textLayer(tile,"Live words","ECHO",80,white);
+            contents(l,id,h>w*1.5,part,ids.length);fitText(l,w*.83,h*.82);val(l,"Position",[tile.width/2,tile.height/2]);
+            trans(backing,"Opacity").expression="thisComp.layer('Live words').text.sourceText.toString().length ? 100 : 0";
+            var plate=windowOf(type.layers.add(tile),a,b);plate.collapseTransformation=true;
+            var times=[],pp=[],ss=[],rr=[];
+            for(j=0;j<ks.length;j++){k=ks[j];times.push(k[0]/FPS);pp.push([k[1],k[2]]);ss.push([100*k[3]/tile.width,100*k[4]/tile.height]);rr.push(k[5]);}
+            hold(trans(plate,"Position"),times,pp);hold(trans(plate,"Scale"),times,ss);hold(trans(plate,"Rotate Z"),times,rr);
+            covered[id].push([a,b]);
+        }
+        for(i=0;i<data.cues.length;i++){
+            var span=data.cues[i],a=span[0],b=span[1];
+            var chorus=(a>=1529&&a<2353)||(a>=4418&&a<5244);
+            var side=(a>=1035&&a<1444)||(a>=3874&&a<4285)||(a>=3316&&a<3841)||(a>=5650&&a<6003);
+            var bridge=a>=2757&&a<3225, big=chorus&&(i%3!==0);
+            var glyph=textLayer(type,cueName(i),"ECHO",120,big?cyan:white);
+            contents(glyph,i,side||bridge,0,1);fitText(glyph,big?1600:(side||bridge?96:780),big?340:(side||bridge?690:105));
+            var x=side?(i%2?325:1595):960,y=540;
+            val(glyph,"Position",[x,y]);windowOf(glyph,a,b);
+            var plate=null;
+            if(side||bridge||(!big&&chorus)) {
+                plate=rectangle(type,"Caption backing",x,y,side||bridge?132:845,side||bridge?780:140,black,a,b);plate.moveAfter(glyph);
+            }
+            var stops=[],op=[],last=-1;
+            for(var f=a;f<b;f++){
+                var on=((f>=1529&&f<1544)||(f>=4418&&f<4432)||(f>=5128&&f<5133))?0:100;
+                for(var z=0;z<data.wind.length;z++)if(f>=data.wind[z][0]&&f<data.wind[z][1])on=0;
+                for(j=0;j<covered[i].length;j++)if(f>=covered[i][j][0]&&f<covered[i][j][1]){on=0;break;}
+                if(on!==last){stops.push(f/FPS);op.push(on);last=on;}
+            }
+            hold(trans(glyph,"Opacity"),stops,op);if(plate) {
+                hold(trans(plate,"Opacity"),stops,op);
+                trans(plate,"Opacity").expression="comp('GD / Words').layer('"+cueName(i)+"').text.sourceText.toString().length ? value : 0";
+            }
+        }
+        var word=textLayer(words,"Wind word","風",150,white);word.enabled=false;
+        for(i=0;i<data.wind.length;i++){
+            var fg=textLayer(type,"Wind word","風",220,cyan);
+            fg.property("ADBE Text Properties").property("ADBE Text Document").expression="comp('GD / Words').layer('Wind word').text.sourceText.toString()";
+            fitText(fg,1050,790);val(fg,"Position",[960,540]);windowOf(fg,data.wind[i][0],data.wind[i][1]);
+        }
+    }
+    function addFold(scene,base,region,axis,a,b) {
+        // Reflect the live rendered shot around a screen-space vertical axis, then clip in source coordinates.
+        var l=windowOf(scene.layers.add(base),a,b);l.name="Live mirror";
+        val(l,"Anchor Point",[0,0]);val(l,"Position",[2*axis,0]);val(l,"Scale",[-100,100]);
+        mask(l,2*axis-region[2],region[1],2*axis-region[0],region[3]);
+        return l;
+    }
+    function flashes(scene,base,normalRig) {
+        var data=GD_MOTION,i,j,block;
+        for(i=0;i<data.flashes.length;i++){
+            var a=data.flashes[i][0],b=data.flashes[i][1];
+            var c=windowOf(scene.layers.add(base),a,b);c.name="Flash field "+a;
+            var invert=c.property("ADBE Effect Parade").addProperty("ADBE Invert");
+            var amount=invert.property(3);
+            // A one- or two-frame negative alternating with exposed film.
+            if(amount && amount.propertyValueType===PropertyValueType.OneD) {
+                var times=[],strength=[];for(j=a;j<b;j++){times.push(j/FPS);strength.push((j-a)%4<2?0:100);}
+                hold(amount,times,strength);
+            }
+            for(var y=0;y<3;y++){
+                var x=y===1?0:960,mid=(y%2)?650:1430;
+                addFold(scene,base,[x,y*360,1920,(y+1)*360],mid,a,b);
+            }
+        }
+        for(var key in data.mirrors)if(data.mirrors.hasOwnProperty(key)){
+            var f=Number(key),cells=data.mirrors[key];
+            for(j=0;j<cells.length;j++)addFold(scene,base,cells[j][0],cells[j][1],f,f+1);
+        }
+        for(key in data.drag)if(data.drag.hasOwnProperty(key)){
+            var f=Number(key),dr=data.drag[key];
+            for(j=0;j<dr.length;j++){
+                var v=dr[j],adj=rectangle(scene,"Horizontal shutter",960,540,W,H,white,f,f+1);
+                adj.adjustmentLayer=true;
+                mask(adj,v[0]*4-960,v[1]*4-540,v[2]*4-960,v[3]*4-540);
+                var fx=adj.property("ADBE Effect Parade").addProperty("ADBE Motion Blur");
+                fx.property(1).setValue(90);fx.property(2).setValue(v[5]*3.3);val(adj,"Opacity",v[6]*100);
+            }
+        }
+        // Rebuild final refrain panels from the current portrait. The input data are only rectangles and transforms.
+        var canon=comp(scene.parentFolder,"Refraction source");
+        rectangle(canon,"Background",960,540,W,H,[.674,.663,.651],0,data.frames);
+        var actor=canon.layers.add(normalRig);val(actor,"Anchor Point",[512,0]);val(actor,"Position",[958.106,63.993]);
+        val(actor,"Scale",[49.3585,49.3585]);val(actor,"Rotate Z",3.9727);actor.collapseTransformation=true;
+        for(key in data.folds)if(data.folds.hasOwnProperty(key)){
+            var row=data.folds[key],f=Number(key),lens=comp(scene.parentFolder,"Wind "+f);
+            var plate=windowOf(scene.layers.add(lens),f,f+1);plate.name="Live folded exposure "+f;
+            if(row[0])plate.property("ADBE Effect Parade").addProperty("ADBE Invert");
+            for(j=0;j<row[1].length;j++){
+                block=row[1][j];var x=block[0],y=block[1],X=block[2],Y=block[3];
+                if(block.length===5) {
+                    var g=block[4]/255;rectangle(lens,"Exposure",(x+X)/2,(y+Y)/2,X-x,Y-y,[g,g,g],f,f+1);continue;
+                }
+                var px=block[4],py=block[5],sx=block[6],sy=block[7],l=windowOf(lens.layers.add(canon),f,f+1);
+                val(l,"Anchor Point",[960,200]);val(l,"Position",[px,py]);val(l,"Scale",[sx,sy]);
+                var lx=960+(x-px)*100/sx,rx=960+(X-px)*100/sx,ty=200+(y-py)*100/sy,by=200+(Y-py)*100/sy;
+                mask(l,Math.min(lx,rx),Math.min(ty,by),Math.max(lx,rx),Math.max(ty,by));
+            }
+        }
+    }
+    function build(file) {
+        var existing=named("Master");
+        if(existing) return swap(file,false);
+        if(app.project.numItems!==0)throw Error("Open an empty AE project to build a new template. Your current project is still open.");
+        var folder=app.project.items.addFolder("God-ish | Character template");
+        try {return populate(folder,file);}
+        catch(error){folder.remove();throw error;}
+    }
+    function populate(folder,file) {
+        var body=pose(folder,"Main PNG"),closed=pose(folder,"Closed PNG");
+        var smoke=pose(folder,"Smoke");addSmoke(smoke);
+        var footage=importPng(file,folder);placeFile(body,footage,null);fallback(closed,body);
+        var guide=smoke.layers.add(body);guide.name="Character alignment guide";guide.guideLayer=true;guide.moveToEnd();guide.locked=true;
+        var openRig=rig(folder,body,smoke,"Live pose"),closedRig=rig(folder,closed,smoke,"Live closed pose");
+        var base=comp(folder,"Camera"),scene=comp(folder,"Picture"),type=comp(folder,"Typography"),words=comp(folder,"Words");
+        var main=comp(folder,"Master");main.comment=signature;
+        var data=GD_MOTION;
+        var fields=[[226,580],[607,979],[1035,1444],[1529,2329],[2561,2701],[2758,2825],[2840,2897],[2910,2955],[2979,3033],[3050,3095],[3120,3164],[3187,3225],[3316,3841],[3874,4285],[4418,5217],[5244,5588],[5650,6003]];
+        rectangle(base,"Black field",960,540,W,H,black,0,data.frames);
+        for(var i=0;i<fields.length;i++)rectangle(base,"Stage",960,540,W,H,[.674,.663,.651],fields[i][0],fields[i][1]);
+        for(i=0;i<data.tracks.length;i++){
+            var q=data.tracks[i],l=windowOf(base.layers.add(q.closed?closedRig:openRig),q.start,q.end);
+            l.name=q.name;camera(l,q.keys);
+        }
+        scene.layers.add(base);
+        for(i=0;i<data.silhouettes.length;i++){
+            var q=data.silhouettes[i];rectangle(scene,"Silhouette field",960,540,W,H,black,q[0],q[1]);
+            for(var t=0;t<data.tracks.length;t++){
+                var trk=data.tracks[t],a=Math.max(q[0],trk.start),b=Math.min(q[1],trk.end);
+                if(a>=b)continue;
+                var l=windowOf(scene.layers.add(trk.closed?closedRig:openRig),a,b);
+                camera(l,trk.keys);ink(l,white,white);
+            }
+        }
+        flashes(scene,base,openRig);
+        // Scanlines use fresh geometry above the picture and below the words.
+        for(var n=0;n<2;n++){
+            var start=n?4065:1227, scan=scene.layers.addShape();scan.name="Dark red scanlines";
+            var vectors=scan.property("ADBE Root Vectors Group");group(scan,"ADBE Vector Shape - Rect",[W,2],[.32,.035,.048]);
+            var rep=vectors.addProperty("ADBE Vector Filter - Repeater");rep.property("ADBE Vector Repeater Copies").setValue(120);
+            rep.property("ADBE Vector Repeater Transform").property("ADBE Vector Repeater Position").setValue([0,9]);
+            val(scan,"Position",[960,0]);windowOf(scan,start,start+14);val(scan,"Opacity",55);
+        }
+        var dark=windowOf(scene.layers.add(base),3316,3841);ink(dark,[.006,.006,.009],[.32,.32,.34]);
+        // Keep the brief white silhouette visible above the dark exposure.
+        var beam=windowOf(scene.layers.add(closedRig),3575,3588);
+        for(i=0;i<data.tracks.length;i++)if(data.tracks[i].closed){camera(beam,data.tracks[i].keys);break;}
+        ink(beam,white,white);
+        // Pull the last chorus image up and out of the frame; its silhouette follows the selected PNG.
+        rectangle(scene,"Exit field",960,540,W,H,[.674,.663,.651],5128,5133);
+        var shadow=windowOf(scene.layers.add(openRig),5128,5133);
+        val(shadow,"Anchor Point",[512,0]);val(shadow,"Scale",[185,185]);
+        var exitTimes=[],exitPos=[];
+        for(var u=0;u<5;u++){exitTimes.push((5128+u)/FPS);exitPos.push([1120+u*166, -1450-u*310]);}
+        hold(trans(shadow,"Position"),exitTimes,exitPos);ink(shadow,black,black);
+        shadow.property("ADBE Effect Parade").addProperty("ADBE Gaussian Blur 2").property(1).setValue(20);
+        addCards(folder,type,words);
+        var intro=textLayer(type,"Opening title","GOD-ISH",98,white);fitText(intro,290,68);val(intro,"Position",[960,540]);windowOf(intro,65,175);
+        main.layers.add(scene);main.layers.add(type);main.workAreaStart=0;main.workAreaDuration=DUR;
+        main.openInViewer();return main;
+    }
+    return {build:build, swap:swap, music:music, lyrics:loadLyrics, find:named};
+})();
